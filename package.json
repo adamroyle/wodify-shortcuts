@@ -20,12 +20,12 @@
     "test": "tsm scripts/test-network-manifest.ts && tsm scripts/test-workout-fixtures.ts"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=26.0.0"
   },
   "devDependencies": {
     "@bigfishtv/prettier-config": "^1.1.0",
     "@types/aws-lambda": "^8.10.163",
-    "@types/node": "22",
+    "@types/node": "26",
     "serverless": "^4.41.1",
     "tsm": "^2.3.0",
     "typescript": "^7.0.2"
