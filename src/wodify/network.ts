@@ -26,10 +26,6 @@ export function toJson<T>(errorResolver?: (json: T) => RequestError) {
   }
 }
 
-export function toText(response: Response) {
-  return response.text()
-}
-
 export function getProgramsFromLocationsProgramsResponse(data: LocationsProgramsResponse): Program[] {
   return data.data.Locations.List.map((location) => {
     return location.LocalPrograms.List.map((program) => {
@@ -81,7 +77,7 @@ const apiEndpoints: { [key in ApiName]: string } = {
   GetClassAccesses:
     'screenservices/WodifyClient_DataFetch_WB/Schedule_OS/GetClassListAccesses_WB/DataActionGetClassListAccesses',
   CreateClassReservation: 'screenservices/WodifyClient_Class/Classes/Class/ServiceAPICreateClassReservation',
-  SignInClass: 'screenservices/WodifyClient_Class/Classes/Class/ServiceAPISignInClass_Mobile',
+  SignInClass: 'screenservices/WodifyClient_Performance/Exercise/Modal_WorkoutSignInToClass/ServiceAPISignInClass_Mobile',
   CancelClassReservation: 'screenservices/WodifyClient_Class/Classes/Class/ServiceAPICancelClassReservation',
   GetCustomerDateTime:
     'screenservices/WodifyClient_DataFetch_WB/Customer_OS/GetCustomerDateTime_WB/DataActionGetCustomerDateTime',
@@ -93,8 +89,6 @@ type Api = {
 }
 
 type ApiCache = Record<ApiName, Api>
-
-let apiCache: Promise<ApiCache> | undefined
 
 async function getUrlVersions(): Promise<string[]> {
   // Follow OutSystems' loader rather than relying on optional HTML preload hints.
@@ -118,84 +112,66 @@ async function getUrlVersions(): Promise<string[]> {
   return Object.keys(urlVersions)
 }
 
+const apiScripts: Record<ApiName, string> = {
+  PrepareLogin: 'WodifyClient.controller',
+  Login: 'WodifyClient.controller',
+  LocationsPrograms: 'WodifyClient_CS.controller',
+  GetClassesAttendance: 'WodifyClient_Class.Classes.Attendance.mvc',
+  CreateClassReservation: 'WodifyClient_Class.Classes.Class.mvc',
+  CancelClassReservation: 'WodifyClient_Class.Classes.Class.mvc',
+  SignInClass: 'WodifyClient_Performance.Exercise.Modal_WorkoutSignInToClass.mvc',
+  GetAllWorkoutData: 'WodifyClient_DataFetch_WB.WOD_Flow.GetAllWorkoutData_WB.mvc',
+  GetClasses: 'WodifyClient_DataFetch_WB.Schedule_OS.GetClassList_ForClient_WithReservationCounts_WB.mvc',
+  GetClassAccesses: 'WodifyClient_DataFetch_WB.Schedule_OS.GetClassListAccesses_WB.mvc',
+  GetCustomerDateTime: 'WodifyClient_DataFetch_WB.Customer_OS.GetCustomerDateTime_WB.mvc',
+}
+
+// Resolve only the scripts needed by this request. A class API change must not block workouts.
+function createResolver() {
+  let manifest: Promise<string[]> | undefined
+  const scripts = new Map<string, Promise<string>>()
+
+  async function loadScript(fragment: string) {
+    manifest ??= getUrlVersions()
+    const urls = await manifest
+    const path = urls.find((url) => url.includes(fragment))
+    if (!path) throw new Error(`Could not find URL with path fragment: ${fragment}`)
+    const response = await fetch(new URL(path, BASE))
+    if (!response.ok) throw new Error(`Could not fetch ${fragment}: HTTP ${response.status}`)
+    return response.text()
+  }
+
+  return async (name: ApiName): Promise<Api> => {
+    const fragment = apiScripts[name]
+    let script = scripts.get(fragment)
+    if (!script) {
+      script = loadScript(fragment)
+      scripts.set(fragment, script)
+    }
+    const path = apiEndpoints[name]
+    const match = (await script).match(new RegExp(`"${path}",\\s*"([^"]+)"`))
+    if (!match) throw new Error(`Could not find api ${name}`)
+    return { endpoint: `${BASE}/${path}`, apiVersion: match[1] }
+  }
+}
+
 export async function createApiCache(): Promise<ApiCache> {
-  const urlVersions = await getUrlVersions()
-
-  const getFullUrl = (pathFragment: string) => {
-    const path = urlVersions.find((url) => url.includes(pathFragment))
-    if (!path) throw new Error(`Could not find URL with path fragment: ${pathFragment}`)
-    const url = new URL(path, BASE)
-    return url.toString()
-  }
-
-  const codebase = await Promise.all(
-    // prettier-ignore
-    [
-      // Login
-      fetch(getFullUrl('WodifyClient.controller')).then(toText),
-      // LocationsPrograms
-      fetch(getFullUrl('WodifyClient_CS.controller')).then(toText),
-      // GetClassesAttendance
-      fetch(getFullUrl('WodifyClient_Class.Classes.Attendance.mvc')).then(toText),
-      // CreateClassReservation
-      // CancelClassReservation
-      // SignInClass
-      fetch(getFullUrl('WodifyClient_Class.Classes.Class.mvc')).then(toText),
-      // GetClasses
-      fetch(getFullUrl('WodifyClient_Performance.Exercise.Modal_WorkoutSignInToClass.mvc')).then(toText),
-      // GetAllWorkoutData
-      fetch(getFullUrl('WodifyClient_DataFetch_WB.WOD_Flow.GetAllWorkoutData_WB.mvc')).then(toText),
-      // GetClasses
-      fetch(getFullUrl('WodifyClient_DataFetch_WB.Schedule_OS.GetClassList_ForClient_WithReservationCounts_WB.mvc')).then(toText),
-      // GetClassAccesses
-      fetch(getFullUrl('WodifyClient_DataFetch_WB.Schedule_OS.GetClassListAccesses_WB.mvc')).then(toText),
-      // GetCustomerDateTime
-      fetch(getFullUrl('WodifyClient_DataFetch_WB.Customer_OS.GetCustomerDateTime_WB.mvc')).then(toText),
-    ]
-  )
-    .catch((error) => {
-      console.error('Error fetching codebase:', error)
-      throw error
-    })
-    .then((str) => str.join(''))
-
-  const createApi: (apiName: ApiName) => Api = (apiName: ApiName) => {
-    const matches = codebase.match(new RegExp(`"${apiEndpoints[apiName]}", "(.*?)"`))
-    if (!matches) {
-      throw new Error(`Could not find api ${apiName}`)
-    }
-    return {
-      endpoint: `${BASE}/${apiEndpoints[apiName]}`,
-      apiVersion: matches[1],
-    }
-  }
-
-  return {
-    PrepareLogin: createApi('PrepareLogin'),
-    Login: createApi('Login'),
-    LocationsPrograms: createApi('LocationsPrograms'),
-    GetClassesAttendance: createApi('GetClassesAttendance'),
-    GetAllWorkoutData: createApi('GetAllWorkoutData'),
-    GetClasses: createApi('GetClasses'),
-    GetClassAccesses: createApi('GetClassAccesses'),
-    CreateClassReservation: createApi('CreateClassReservation'),
-    SignInClass: createApi('SignInClass'),
-    CancelClassReservation: createApi('CancelClassReservation'),
-    GetCustomerDateTime: createApi('GetCustomerDateTime'),
-  }
+  const resolve = createResolver()
+  const names = Object.keys(apiEndpoints) as ApiName[]
+  return Object.fromEntries(await Promise.all(names.map(async (name) => [name, await resolve(name)]))) as ApiCache
 }
 
-export async function preloadApiCache(): Promise<ApiCache> {
-  if (!apiCache) {
-    const start = Date.now()
-    apiCache = createApiCache()
-    apiCache.then(() => console.log('Preloaded API cache in', Date.now() - start, 'ms'))
-  }
-  return apiCache
-}
+let resolveApi = createResolver()
 
 export async function getApi(apiName: ApiName): Promise<Api> {
-  return preloadApiCache().then((cache) => cache[apiName])
+  const resolve = resolveApi
+  try {
+    return await resolve(apiName)
+  } catch (error) {
+    // Allow the next request in a warm Lambda to retry discovery.
+    if (resolve === resolveApi) resolveApi = createResolver()
+    throw error
+  }
 }
 
 export async function callApi(apiName: ApiName, session: Session | null, body: object): Promise<Response> {

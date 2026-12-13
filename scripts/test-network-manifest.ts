@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { createApiCache } from '../src/wodify/network.js'
+import { createApiCache, getApi } from '../src/wodify/network.js'
 import { login } from '../src/wodify/api.js'
+import { getWorkout, signin } from '../src/functions.js'
 
 const BASE = 'https://app.wodify.com/WodifyClient'
 const VERSION_TOKEN = 'current+version_token'
@@ -43,7 +44,7 @@ const apiVersions = {
     'reserve-version',
   ],
   SignInClass: [
-    'screenservices/WodifyClient_Class/Classes/Class/ServiceAPISignInClass_Mobile',
+    'screenservices/WodifyClient_Performance/Exercise/Modal_WorkoutSignInToClass/ServiceAPISignInClass_Mobile',
     'signin-version',
   ],
   CancelClassReservation: [
@@ -65,10 +66,44 @@ const requestedUrls: string[] = []
 let versionBody: unknown = { versionToken: VERSION_TOKEN }
 let versionStatus = 200
 let manifestStatus = 200
+let workoutOnly = false
+let signInCalls = 0
+let classLookups = 0
+let signInError = ''
+let signedInId = ''
 
 globalThis.fetch = async (input, init) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
   requestedUrls.push(url)
+  if (url === `${BASE}/${apiVersions.GetClasses[0]}`) {
+    classLookups++
+    const List = ['06:00', '07:00'].map((time) => ({
+      Id: time,
+      Name: `CrossFit GPP: ${time}`,
+      StartTime: time + ':00',
+      IsAvailable: true,
+      ClassReservationStatusId: signedInId === time ? '3' : '0',
+    }))
+    const response = { Error: { HasError: false }, ResponseClassList: { Class: { List } } }
+    return Response.json({ data: { Response: response } })
+  }
+  if (url === `${BASE}/${apiVersions.SignInClass[0]}`) {
+    signInCalls++
+    const request = JSON.parse(String(init?.body)).inputParameters.Request
+    assert.equal(request.RequestSignInClassClient.ClassId, '06:00')
+    const Error_Schedule = { HasError: Boolean(signInError), ErrorMessage: signInError }
+    return Response.json({ data: { Response: { NewStatusId: '0', Error_Schedule } } })
+  }
+  if (url === `${BASE}/${apiVersions.GetAllWorkoutData[0]}`) {
+    const request = JSON.parse(String(init?.body))
+    assert.equal(request.screenData.variables.In_Request.SelectedDate, '2026-12-14')
+    assert.equal(request.versionInfo.apiVersion, 'workouts-version')
+    const ResponseWorkout = {
+      WorkoutError: { HasError: false },
+      ResponseWorkoutActions: { WorkoutComponents: { List: [] } },
+    }
+    return Response.json({ data: { Response: { ResponseWorkout } } })
+  }
 
   if (
     url === `${BASE}/screenservices/WodifyClient/ActionPrepare_Login` ||
@@ -108,14 +143,13 @@ globalThis.fetch = async (input, init) => {
   }
   if (url === `${BASE}/${MODULE_INFO_PATH}`) {
     if (manifestStatus !== 200) return new Response('Unavailable', { status: manifestStatus })
-    return Response.json({
-      manifest: {
-        urlVersions: Object.fromEntries(assetPaths.map((path) => [path, '?version'])),
-      },
-    })
+    const paths = workoutOnly ? assetPaths.filter((path) => /WodifyClient\.controller|GetAllWorkoutData/.test(path)) : assetPaths
+    return Response.json({ manifest: { urlVersions: Object.fromEntries(paths.map((path) => [path, '?version'])) } })
   }
   if (assetPaths.some((path) => url === new URL(path, BASE).toString())) {
-    return new Response(codebase)
+    if (!workoutOnly) return new Response(codebase)
+    const actions = url.includes('WodifyClient.controller') ? /Login/ : /GetAllWorkoutData/
+    return new Response(codebase.split('\n').filter((line) => actions.test(line)).join('\n'))
   }
   return new Response('Not found', { status: 404 })
 }
@@ -131,10 +165,45 @@ try {
   assert(!requestedUrls.includes(`${BASE}/`))
   assert(!requestedUrls.includes(`${BASE}/pwaServiceWorker.js`))
 
+  workoutOnly = true
+  versionStatus = 503
+  await assert.rejects(getApi('PrepareLogin'), /HTTP 503/)
+  versionStatus = 200
+  const workout = await getWorkout({
+    username: 'fixture@example.test',
+    password: 'fixture-password',
+    date: '2026-12-14',
+    includeWarmup: false,
+    includeExtras: false,
+    includeScaled: false,
+  })
+  assert.equal(workout, 'Oh no! There is no workout posted.')
   const session = await login('fixture@example.test', 'fixture-password')
   assert.equal(session.CsrfToken, 'test-csrf')
   assert.equal(session.Cookie, 'session=abc%2B123%3D; nr2W_Theme_UI=csrf%3Dtest-csrf')
   assert.equal(session.Customer, 'test-customer')
+
+  await assert.rejects(getApi('SignInClass'), /Could not find URL/)
+  workoutOnly = false
+  const params = {
+    username: 'fixture@example.test',
+    password: 'fixture-password',
+    date: '2026-12-14T05:39:00',
+    includeClasses: ['CrossFit GPP'],
+    excludeClasses: [],
+  }
+  signedInId = '06:00'
+  assert.match(await signin(params), /already signed in/)
+  assert.equal(signInCalls, 0)
+  signedInId = ''
+  classLookups = 0
+  assert.equal(await signin(params), 'You are now signed in to CrossFit GPP: 06:00')
+  assert.equal(classLookups, 1)
+  assert.equal(signInCalls, 1)
+  signInError = 'Class is full'
+  await assert.rejects(signin(params), /Class is full/)
+  assert.equal(signInCalls, 2)
+  assert.equal(classLookups, 2)
 
   for (const body of [null, {}, { versionToken: '' }, { versionToken: 123 }]) {
     versionBody = body

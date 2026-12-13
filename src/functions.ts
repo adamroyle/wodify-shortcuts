@@ -103,11 +103,9 @@ export async function signin({
   if (alreadySignedIn) {
     return `You are already signed in to ${alreadySignedIn.Name}`
   } else if (signInto) {
-    const status = await signinClass(session, signInto.Id)
-    if (status.NewStatusId === ReservationStatusId.SignedIn) {
-      return `You are now signed in to ${signInto.Name}`
-    }
-    return `Sorry, I was unable to sign you in to ${signInto.Name}`
+    // The mobile action returns NewStatusId "0" even on success. signinClass throws on schedule errors.
+    await signinClass(session, signInto.Id)
+    return `You are now signed in to ${signInto.Name}`
   } else if (filteredClasses.length > 0) {
     return 'Sorry, there are no more classes for today.'
   } else {

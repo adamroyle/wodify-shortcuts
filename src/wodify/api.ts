@@ -182,7 +182,7 @@ export async function reserveClass(session: Session, classId: string): Promise<R
 
 export async function signinClass(session: Session, classId: string): Promise<ReservationStatus> {
   return callApi('SignInClass', session, {
-    viewName: 'Classes.Class',
+    viewName: 'MainScreens.Exercise',
     inputParameters: {
       Request: {
         Customer: session.Customer,
